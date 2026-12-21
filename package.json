@@ -2,7 +2,7 @@
   "$schema": "https://json.schemastore.org/package",
   "name": "warpack",
   "description": "A build system for Warcraft III maps.",
-  "version": "0.0.1-dev.cece403",
+  "version": "0.0.1-dev.c0d3ce1",
   "keywords": [
     "warcraft",
     "warpack",
@@ -27,7 +27,7 @@
   },
   "dependencies": {
     "execa": "^9.5.1",
-    "warpack-types": "github:rhazarian/warpack#b390492d6c8c8ecc49464905fb8e1727ef0fa09e"
+    "warpack-types": "github:rhazarian/warpack#57dbc459b57345d10927fe0f5d2781ac6e7deb7c"
   },
   "publishConfig": {
     "access": "public",

@@ -456,6 +456,7 @@ impl LuaObjectStoreWrapper {
         };
 
         w3obj::read::read_object_file(value.as_bytes(), data, kind, value_kind).map_err(LuaError::external)?;
+        restore_aliased_ids(data);
         data.reset_dirty();
 
         Ok(LuaValue::Nil)
@@ -507,8 +508,11 @@ impl LuaObjectStoreWrapper {
             w3data::data()
                 .object(id.clone())
                 .filter(|object| kind.contains(object.kind()))
-                .map(|object| {
-                    let mut object = Object::new(object.id(), object.kind());
+                .map(|stock_object| {
+                    let mut object = Object::new(stock_object.id(), stock_object.kind());
+                    // Ability data fields are specific to the ability's code (`ACah` uses the
+                    // fields of `AEah`), which the modified stock object must know.
+                    object.set_aliased_id(stock_object.aliased_id());
                     object.set_dirty(false);
                     data.insert_object(object);
 
@@ -704,12 +708,28 @@ impl LuaUserData for LuaObjectStoreWrapper {
 
 // standalone functions
 
+/// Objects read from a map's object data file know their stock prototype only by id. Give them
+/// the prototype's code (`aliased_id`), which decides the ability data fields they may have:
+/// a map's `ACah` (code `AEah`) must accept `Eah1`.
+fn restore_aliased_ids(data: &ObjectStore) {
+    for object in data.objects() {
+        let mut object = object.write().unwrap();
+        if object.aliased_id().is_none() {
+            let prototype_id = object.parent_id().unwrap_or_else(|| object.id());
+            if let Some(stock_object) = w3data::data().object(prototype_id) {
+                object.set_aliased_id(stock_object.aliased_id());
+            }
+        }
+    }
+}
+
 fn open_store_from_str(
     source: &[u8],
     kind: ObjectKind,
 ) -> Result<LuaObjectStoreWrapper, anyhow::Error> {
     let mut data = ObjectStore::default();
     w3obj::read::read_object_file(source, &mut data, kind, ValueKind::Common)?;
+    restore_aliased_ids(&data);
     data.reset_dirty();
 
     Ok(LuaObjectStoreWrapper { inner: data, kind })
@@ -767,4 +787,85 @@ pub fn get_object_module(ctx: LuaContext) -> LuaTable {
         .unwrap();
 
     table
+}
+
+#[cfg(test)]
+mod tests {
+    use rlua::Lua;
+
+    use super::get_object_module;
+
+    fn run(chunk: &str) {
+        Lua::new().context(|ctx| {
+            ctx.globals().set("objects", get_object_module(ctx)).unwrap();
+            ctx.load(chunk).exec().unwrap();
+        });
+    }
+
+    fn has_field(chunk_object: &str, field: &str) -> String {
+        format!(
+            "local found = false
+            for _, name in ipairs({}.all) do
+                if name == '{}' then found = true end
+            end
+            assert(found, '{} must be a field of {}')",
+            chunk_object, field, field, chunk_object
+        )
+    }
+
+    // `ACah` (Thorns Aura, creep) has the code `AEah`, and `Eah1`'s `useSpecific` lists the
+    // code only: a modified stock object must still accept the field and know its default.
+    #[test]
+    fn modified_stock_ability_accepts_the_data_fields_of_its_code() {
+        run(&format!(
+            "local store = objects.newStore('w3a')
+            local thorns = store:getObject('ACah')
+            {}
+            assert(math.abs(thorns:getField('Eah1+1') - 0.1) < 0.0001)
+            thorns:setField('Eah1+1', 0.25)
+            assert(math.abs(thorns:getField('Eah1+1') - 0.25) < 0.0001)",
+            has_field("thorns", "Eah1")
+        ));
+    }
+
+    // `irl1`'s `useSpecific` lists ability ids (`AIp1`, `AIp2`) rather than their code.
+    #[test]
+    fn custom_ability_lists_the_fields_specific_to_its_base_id() {
+        run(&format!(
+            "local store = objects.newStore('w3a')
+            local elixir = store:newObject('A000', 'AIp2')
+            {}
+            elixir:setField('irl1+1', 300)
+            assert(elixir:getField('irl1+1') == 300)",
+            has_field("elixir", "irl1")
+        ));
+    }
+
+    #[test]
+    fn unknown_field_with_a_level_is_an_error_not_a_panic() {
+        run("local store = objects.newStore('w3a')
+            local thorns = store:getObject('ACah')
+            assert(not pcall(function() thorns:setField('Hbz1+1', 1) end))
+            assert(not pcall(function() thorns:setField('Prg3+1', 1) end))
+            assert(not pcall(function() thorns:setField('DataZ9+1', 1) end))");
+    }
+
+    #[test]
+    fn objects_read_from_a_map_keep_the_data_fields_of_their_code() {
+        run(&format!(
+            "local store = objects.newStore('w3a')
+            store:getObject('ACah'):setField('Eah1+1', 0.25)
+            store:newObject('A001', 'ACah'):setField('Eah1+1', 0.5)
+            local read = objects.openStore(store:writeToString(), 'w3a')
+            local thorns = read:getObject('ACah')
+            local custom = read:getObject('A001')
+            {}
+            {}
+            assert(math.abs(thorns:getField('Eah1+1') - 0.25) < 0.0001)
+            assert(math.abs(custom:getField('Eah1+1') - 0.5) < 0.0001)
+            thorns:setField('Eah2+1', 0)",
+            has_field("thorns", "Eah1"),
+            has_field("custom", "Eah1")
+        ));
+    }
 }

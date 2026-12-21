@@ -55,7 +55,8 @@ jobs:
       - name: Install Rust toolchain
         uses: actions-rs/toolchain@v1
         with:
-          toolchain: stable
+          # rlua 0.16 no longer compiles on Rust 1.100 (2026-11); 1.90 builds it.
+          toolchain: 1.90.0
           target: ${{ matrix.build.TARGET }}
           override: true
       - name: Build (Linux / MacOS)

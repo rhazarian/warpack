@@ -258,12 +258,21 @@ pub mod write {
                         }
                     }
                 }
-                FieldKind::Leveled { .. } => {
-                    eprintln!(
-                        "unexpected data field in object {} for field {}",
-                        object.id(),
-                        field.id
-                    );
+                FieldKind::Leveled { values } => {
+                    // Leveled profile fields (ability tooltips, upgrade names) are written to the
+                    // object data file; only graphics-mode overrides of them would be lost here.
+                    let has_mode_values = values.iter().any(|leveled_value| {
+                        ValueKind::GRAPHICS_MODES
+                            .iter()
+                            .any(|value_kind| leveled_value.value_of(*value_kind).is_some())
+                    });
+                    if has_mode_values {
+                        eprintln!(
+                            "graphics-mode values of leveled field {} in object {} cannot be written to war3mapSkin.txt",
+                            field.id,
+                            object.id()
+                        );
+                    }
                 }
             }
         }

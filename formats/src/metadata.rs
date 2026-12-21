@@ -108,10 +108,10 @@ fn split_by_digits(input: &str) -> Option<(&str, &str)> {
         .map(|i| (&input[0..i], &input[i..input.len()]))
 }
 
-fn data_char_to_id(input: u8) -> u8 {
+fn data_char_to_id(input: u8) -> Option<u8> {
     match input.to_ascii_lowercase() {
-        c @ b'a'..=b'z' => c - b'a' + 1,
-        _ => panic!("unknown data field id"),
+        c @ b'a'..=b'z' => Some(c - b'a' + 1),
+        _ => None,
     }
 }
 
@@ -318,18 +318,25 @@ impl MetadataStore {
         object: &Object,
     ) -> Option<(&FieldDesc, Option<u32>)> {
         let object_kind = object.kind();
-        let object_id = object.id();
+        // Ability data fields belong to the ability's code: `DataA1` of `ACah` is `Eah1`, a
+        // field of `AEah`.
+        let data_owner_ids = [Some(object.id()), object.aliased_id(), object.parent_id()];
         self.find_named_field(&field_name, |f| {
             !f.is_profile && f.kind.contains(object_kind)
         })
         .map(|f| (f, None))
         .or_else(|| {
             split_by_digits(&field_name).and_then(|(name, raw_level)| {
-                let level: u32 = raw_level.parse().unwrap();
+                // Not a `<name><level>` SLK name (e.g. an unknown raw id like `Prg3+1`):
+                // no such field, rather than a panic.
+                let level: u32 = raw_level.parse().ok()?;
 
                 let field = if name.starts_with("Data") {
-                    let data_id = data_char_to_id(name.as_bytes()[4]);
-                    self.find_data_field(object_id, data_id)
+                    let data_id = data_char_to_id(*name.as_bytes().get(4)?)?;
+                    data_owner_ids
+                        .iter()
+                        .flatten()
+                        .find_map(|id| self.find_data_field(id.clone(), data_id))
                 } else {
                     self.find_named_field(name, |f| !f.is_profile && f.kind.contains(object_kind))
                 };
@@ -391,20 +398,17 @@ impl MetadataStore {
     /// irrespective of which fields exist on the object itself.
     pub fn query_all_object_fields(&self, object: &Object) -> impl Iterator<Item = &FieldDesc> {
         let object_kind = object.kind();
-        let object_id = if let Some(id) = object.aliased_id() {
-            id
-        } else if let Some(id) = object.parent_id() {
-            id
-        } else {
-            object.id()
-        };
+        // The same rule as `query_object_field`: `useSpecific` lists ability ids (`AIp2`) as
+        // well as ability codes (`AEah` for `ACah`), so the object's id, code and parent all
+        // qualify.
+        let owner_ids = [Some(object.id()), object.aliased_id(), object.parent_id()];
 
         self.fields
             .values()
             .filter(move |desc| desc.kind.contains(object_kind))
             .filter(move |desc| {
                 if let Some(exclusive) = &desc.exclusive {
-                    exclusive.contains(&object_id)
+                    owner_ids.iter().flatten().any(|id| exclusive.contains(id))
                 } else {
                     true
                 }
@@ -419,18 +423,14 @@ impl MetadataStore {
         object: &Object,
         full_name: &str,
     ) -> Option<(&FieldDesc, Option<u32>)> {
-        split_by_digits(full_name)
-            .map(|(name, index)| {
-                let err_msg = format!("invalid field name '{}': field must not have leading non-numeric characters after digits", full_name);
-
-                (
-                    name,
-                    index
-                        .parse()
-                        .expect(err_msg.as_str()),
-                )
-            })
-            .or_else(|| Some((full_name, 0)))
+        // A name with non-numeric characters after its digits (an unknown raw id addressed with
+        // a level, `Prg3+1`) is no Profile field; it falls through to the SLK lookup, which
+        // finds nothing either, so the caller reports an unknown field instead of panicking.
+        let profile_field = match split_by_digits(full_name) {
+            Some((name, index)) => index.parse().ok().map(|index| (name, index)),
+            None => Some((full_name, 0)),
+        };
+        profile_field
             .and_then(|(name, index)| self.query_profile_field(name, object, index))
             .or_else(|| self.query_slk_field(full_name, object))
     }
