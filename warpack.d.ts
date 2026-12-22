@@ -739,18 +739,43 @@ declare namespace WarMap {
         de: boolean
     }
 
-    /** Terrain fog settings added in Warcraft III 3.0 (w3i version 39). */
-    export interface TerrainFogExtras {
-        style: number
-        drawOverSky: boolean
-        linearStart: number
-        linearEnd: number
-        maxOpacity: number
-        heightStart: number
-        heightEnd: number
+    /** A color of war3map.w3i, 0–255 per channel. */
+    export interface Color {
+        red: number
+        green: number
+        blue: number
+        alpha: number
     }
 
-    /** Water settings added in Warcraft III 3.0 (w3i version 39). */
+    /** The fog styles of the World Editor. */
+    export type FogStyle =
+        | "linear"
+        | "exponential 1"
+        | "exponential 2"
+        | "height"
+        | "new exponential 1"
+        | "new exponential 2"
+
+    /** Terrain fog settings added in Warcraft III 3.0 (w3i version 39). */
+    export interface TerrainFogExtras {
+        /**
+         * The style's index in the World Editor's list, 0 linear to 5 new exponential 2; kept while
+         * the map shows no fog (`type` "none"), so that the style survives.
+         */
+        style: number
+        heightStart: number
+        heightEnd: number
+        linearStart: number
+        linearEnd: number
+        /** The World Editor's "Max Opacity". */
+        maxOpacity: number
+        drawOverSky: boolean
+    }
+
+    /**
+     * HD water settings added in Warcraft III 3.0 (w3i version 39). Whether the override color is
+     * used is `WarMap.flags.useWaterOverrideColor`.
+     */
     export interface Water {
         minOpacity: number
         maxOpacity: number
@@ -759,9 +784,8 @@ declare namespace WarMap {
         edgeSoftness: number
         wavesVertexDisplacement: number
         wavesNormalMapStrength: number
-        overrideColor: number
+        overrideColor: Color
         envMapReflectivity: number
-        unknown: number
     }
 }
 
@@ -821,39 +845,31 @@ declare interface WarMap {
     forceDefaultCameraZoom: number | undefined
     forceMaxCameraZoom: number | undefined
     forceMinCameraZoom: number | undefined
-    terrainFog: (
-        | {
-              type: "none"
-          }
-        | {
-              type: "linear" | "exponential 1" | "exponential 2"
-              zStart: number
-              zEnd: number
-              density: number
-              color: {
-                  red: number
-                  green: number
-                  blue: number
-                  alpha: number
-              }
-          }
-    ) &
-        /** Only present for Warcraft III 3.0+ maps (w3i version 39). */
-        Partial<WarMap.TerrainFogExtras>
-    waterTintingColor: {
-        red: number
-        green: number
-        blue: number
-        alpha: number
-    }
-    /** Warcraft III 3.0+ (w3i version 39), `undefined` for older maps. */
-    alphaTileMinimapColor: number | undefined
-    /** Warcraft III 3.0+ (w3i version 39), `undefined` for older maps. */
-    skyDisplay: number | undefined
-    /** Warcraft III 3.0+ (w3i version 39), `undefined` for older maps. */
-    timeOfDay: number | undefined
+    /**
+     * The terrain fog. `type` is "none" when the map shows no fog; the other settings are read
+     * then too. Maps older than w3i version 39 have the first three styles only.
+     */
+    terrainFog: {
+        /** An unknown style of a w3i version 39 map is passed through as its raw index. */
+        type: "none" | WarMap.FogStyle | number
+        zStart: number
+        zEnd: number
+        density: number
+        color: WarMap.Color
+    } & /** Only present for Warcraft III 3.0+ maps (w3i version 39). */ Partial<WarMap.TerrainFogExtras>
+    waterTintingColor: WarMap.Color
+    /**
+     * The race of the loading screen's crest, a raw value (the maps seen hold 128, the editor's
+     * default, and 8). Warcraft III 3.0+ (w3i version 39), `undefined` for older maps.
+     */
+    loadingScreenCrestRace: number | undefined
     /** Warcraft III 3.0+ (w3i version 39), `undefined` for older maps. */
     water: WarMap.Water | undefined
+    /**
+     * The minimap color of alpha tiles. Warcraft III 3.0+ (w3i version 39), `undefined` for older
+     * maps.
+     */
+    alphaTileMinimapColor: WarMap.Color | undefined
     loadingScreen:
         | {
               type: "default"
