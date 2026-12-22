@@ -560,6 +560,38 @@ function warpack.buildMap(buildCommand)
         ["exponential 1"] = 2,
         ["exponential 2"] = 3
     }
+    -- From w3i version 39 (Reforged 3.0) the fog field holds the style itself, the index of the
+    -- World Editor's list (the script the editor generates applies it as the fog style), and the
+    -- "use terrain fog" flag alone says whether the map has fog.
+    local fogStyles = {
+        [0] = "linear",
+        [1] = "exponential 1",
+        [2] = "exponential 2",
+        [3] = "height",
+        [4] = "new exponential 1",
+        [5] = "new exponential 2",
+    }
+    local fogStyleIds = {}
+    for id, style in pairs(fogStyles) do
+        fogStyleIds[style] = id
+    end
+
+    -- The colors of war3map.w3i are stored blue, green, red, alpha (the script the World Editor
+    -- generates applies the water tint bytes 255, 128, 0 as red 0, green 128, blue 255).
+    local function unpackColor(data, pos)
+        local blue, green, red, alpha, nextPos = string.unpack("<BBBB", data, pos)
+        return { red = red, green = green, blue = blue, alpha = alpha }, nextPos
+    end
+    local function packColor(color, default)
+        color = color or {}
+        return string.pack(
+            "<BBBB",
+            color.blue or default,
+            color.green or default,
+            color.red or default,
+            color.alpha or default
+        )
+    end
 
     -- war3map.w3i map flags. "useCustomForces" and "useTerrainFog" are derived from
     -- map.forces / map.terrainFog on write and are not exposed in map.flags.
@@ -707,9 +739,10 @@ function warpack.buildMap(buildCommand)
         local flagsUnknownBits = flagsMask & ~mapFlagKnownMask
 
         local loadingScreenId, pos = string.unpack("<i", loadedInfo, pos)
-        local alphaTileMinimapColor = nil
+        -- Reforged 3.0 (w3i version 39): the race whose crest the loading screen shows.
+        local loadingScreenCrestRace = nil
         if w3iVersion >= 39 then
-            alphaTileMinimapColor, pos = string.unpack("<i", loadedInfo, pos)
+            loadingScreenCrestRace, pos = string.unpack("<i", loadedInfo, pos)
         end
         local loadingScreenPath, loadingScreenText, loadingScreenTitle, loadingScreenSubtitle, pos = string.unpack("<zzzz", loadedInfo, pos)
         local loadingScreen = {}
@@ -730,46 +763,38 @@ function warpack.buildMap(buildCommand)
         prologue.text = prologueText
         prologue.path = prologuePath
 
-        local fogId, fogStartZ, forEndZ, fogDensity, fogRed, fogGreen, fogBlue, fogAlpha, pos = string.unpack("<ifffBBBB", loadedInfo, pos)
+        local fogId, fogStartZ, forEndZ, fogDensity, pos = string.unpack("<ifff", loadedInfo, pos)
+        local fogColor
+        fogColor, pos = unpackColor(loadedInfo, pos)
         local terrainFog = {
-            type = (flagsMask & mapFlagUseTerrainFog == 0 or fogId == 0) and "none" or fogs[fogId],
             zStart = fogStartZ,
             zEnd = forEndZ,
             density = fogDensity,
-            color = {
-                red = fogRed,
-                green = fogGreen,
-                blue = fogBlue,
-                alpha = fogAlpha
-            }
+            color = fogColor
         }
+        if w3iVersion >= 39 then
+            terrainFog.type = flagsMask & mapFlagUseTerrainFog == 0 and "none" or (fogStyles[fogId] or fogId)
+            terrainFog.style = fogId
+            -- Reforged 3.0 terrain fog settings, right after the fog color.
+            local fogHeightStart, fogHeightEnd, fogLinearStart, fogLinearEnd, fogMaxOpacity, fogDrawOverSky
+            fogHeightStart, fogHeightEnd, fogLinearStart, fogLinearEnd, fogMaxOpacity, fogDrawOverSky, pos =
+                string.unpack("<fffffi", loadedInfo, pos)
+            terrainFog.heightStart = fogHeightStart
+            terrainFog.heightEnd = fogHeightEnd
+            terrainFog.linearStart = fogLinearStart
+            terrainFog.linearEnd = fogLinearEnd
+            terrainFog.maxOpacity = fogMaxOpacity
+            terrainFog.drawOverSky = fogDrawOverSky ~= 0
+        else
+            terrainFog.type = (flagsMask & mapFlagUseTerrainFog == 0 or fogId == 0) and "none" or fogs[fogId]
+        end
 
         local weatherId, pos = string.unpack("<i", loadedInfo, pos)
 
         local soundEnv, lightEnv, pos = string.unpack("<zB", loadedInfo, pos)
 
-        -- Reforged 3.0 (w3i version 39) terrain fog / sky / time of day settings.
-        local skyDisplay, timeOfDay = nil, nil
-        if w3iVersion >= 39 then
-            local fogStyle, fogDrawOverSky, fogLinearStart, fogLinearEnd, fogMaxOpacity, fogHeightStart, fogHeightEnd
-            fogStyle, fogDrawOverSky, fogLinearStart, fogLinearEnd, fogMaxOpacity, fogHeightStart, fogHeightEnd, skyDisplay, timeOfDay, pos =
-                string.unpack("<BBfffffBB", loadedInfo, pos)
-            terrainFog.style = fogStyle
-            terrainFog.drawOverSky = fogDrawOverSky ~= 0
-            terrainFog.linearStart = fogLinearStart
-            terrainFog.linearEnd = fogLinearEnd
-            terrainFog.maxOpacity = fogMaxOpacity
-            terrainFog.heightStart = fogHeightStart
-            terrainFog.heightEnd = fogHeightEnd
-        end
-
-        local waterRed, waterGreen, waterBlue, waterAlpha, pos = string.unpack("<BBBB", loadedInfo, pos)
-        local waterTintingColor = {
-            red = waterRed,
-            green = waterGreen,
-            blue = waterBlue,
-            alpha = waterAlpha
-        }
+        local waterTintingColor
+        waterTintingColor, pos = unpackColor(loadedInfo, pos)
 
         local scriptingLanguage = nil
         if w3iVersion >= 28 then
@@ -804,13 +829,19 @@ function warpack.buildMap(buildCommand)
             forceMinCameraZoom, pos = string.unpack("<i", loadedInfo, pos)
         end
 
-        -- Reforged 3.0 (w3i version 39) water settings.
+        -- Reforged 3.0 (w3i version 39) HD water settings, in the order the script the World
+        -- Editor generates applies them; whether the override color is used is the map flag
+        -- "useWaterOverrideColor". Then the minimap color of alpha tiles.
         local water = nil
+        local alphaTileMinimapColor = nil
         if w3iVersion >= 39 then
             water = {}
             water.minOpacity, water.maxOpacity, water.reflectivity, water.emissivity, water.edgeSoftness,
-                water.wavesVertexDisplacement, water.wavesNormalMapStrength, water.overrideColor,
-                water.envMapReflectivity, water.unknown, pos = string.unpack("<iiiiiiiiii", loadedInfo, pos)
+                water.wavesVertexDisplacement, water.wavesNormalMapStrength, pos =
+                string.unpack("<iiiiiii", loadedInfo, pos)
+            water.overrideColor, pos = unpackColor(loadedInfo, pos)
+            water.envMapReflectivity, pos = string.unpack("<i", loadedInfo, pos)
+            alphaTileMinimapColor, pos = unpackColor(loadedInfo, pos)
         end
 
         local maxPlayers, pos = string.unpack("<i", loadedInfo, pos)
@@ -888,15 +919,13 @@ function warpack.buildMap(buildCommand)
         loadedMap.flagsUnknownBits = flagsUnknownBits
         loadedMap.mainGroundType = mainGroundType
         loadedMap.loadingScreen = loadingScreen
-        loadedMap.alphaTileMinimapColor = alphaTileMinimapColor
+        loadedMap.loadingScreenCrestRace = loadingScreenCrestRace
         loadedMap.dataSet = dataSet
         loadedMap.prologue = prologue
         loadedMap.terrainFog = terrainFog
         loadedMap.globalWeatherId = weatherId
         loadedMap.customSoundEnvironment = soundEnv
         loadedMap.customLightEnvironment = lightEnv
-        loadedMap.skyDisplay = skyDisplay
-        loadedMap.timeOfDay = timeOfDay
         loadedMap.waterTintingColor = waterTintingColor
         loadedMap.scriptingLanguage = scriptingLanguage
         loadedMap.graphics = graphics
@@ -906,6 +935,7 @@ function warpack.buildMap(buildCommand)
         loadedMap.forceMaxCameraZoom = forceMaxCameraZoom
         loadedMap.forceMinCameraZoom = forceMinCameraZoom
         loadedMap.water = water
+        loadedMap.alphaTileMinimapColor = alphaTileMinimapColor
         loadedMap.players = players
         loadedMap.forces = forces
         loadedMap.infoRawForces = rawForces
@@ -1016,13 +1046,16 @@ function warpack.buildMap(buildCommand)
         local loadingScreen = map.loadingScreen
         local prologue = map.prologue
         local terrainFog = map.terrainFog
-        local terrainFogColor = terrainFog.color or {
-            red = 255,
-            green = 255,
-            blue = 255,
-            alpha = 255
-        }
-        local waterTintingColor = map.waterTintingColor
+        local fogId
+        if w3iVersion >= 39 then
+            if terrainFog.type == "none" then
+                fogId = terrainFog.style or 0
+            else
+                fogId = fogStyleIds[terrainFog.type] or terrainFog.type
+            end
+        else
+            fogId = terrainFog.type == "none" and 0 or fogIds[terrainFog.type]
+        end
 
         local flagsMask = map.flagsUnknownBits or 0
         for flag, bit in pairs(mapFlagBits) do
@@ -1054,10 +1087,10 @@ function warpack.buildMap(buildCommand)
             loadingScreen.type == "campaign" and map.loadingScreen.id or -1
         ))
         if w3iVersion >= 39 then
-            table.insert(w3i, string.pack("<i", map.alphaTileMinimapColor or 128))
+            table.insert(w3i, string.pack("<i", map.loadingScreenCrestRace or 128))
         end
         table.insert(w3i, string.pack(
-            "zzzzizzzzifffBBBBizB",
+            "zzzzizzzzifff",
             loadingScreen.path or "",
             loadingScreen.text or "",
             loadingScreen.title or "",
@@ -1067,39 +1100,30 @@ function warpack.buildMap(buildCommand)
             prologue.text,
             prologue.title,
             prologue.subtitle,
-            terrainFog.type == "none" and 0 or fogIds[terrainFog.type],
+            fogId,
             terrainFog.zStart or 0,
             terrainFog.zEnd or 0,
-            terrainFog.density or 0,
-            terrainFogColor.red or 255,
-            terrainFogColor.green or 255,
-            terrainFogColor.blue or 255,
-            terrainFogColor.alpha or 255,
+            terrainFog.density or 0
+        ))
+        table.insert(w3i, packColor(terrainFog.color, 255))
+        if w3iVersion >= 39 then
+            table.insert(w3i, string.pack(
+                "<fffffi",
+                terrainFog.heightStart or 0,
+                terrainFog.heightEnd or 0,
+                terrainFog.linearStart or 10000,
+                terrainFog.linearEnd or 10000,
+                terrainFog.maxOpacity or 1,
+                terrainFog.drawOverSky and 1 or 0
+            ))
+        end
+        table.insert(w3i, string.pack(
+            "izB",
             map.globalWeatherId,
             map.customSoundEnvironment,
             map.customLightEnvironment
         ))
-        if w3iVersion >= 39 then
-            table.insert(w3i, string.pack(
-                "<BBfffffBB",
-                terrainFog.style or 0,
-                terrainFog.drawOverSky and 1 or 0,
-                terrainFog.linearStart or 10000,
-                terrainFog.linearEnd or 10000,
-                terrainFog.maxOpacity or 1,
-                terrainFog.heightStart or 0,
-                terrainFog.heightEnd or 0,
-                map.skyDisplay or 0,
-                map.timeOfDay or 0
-            ))
-        end
-        table.insert(w3i, string.pack(
-            "BBBB",
-            waterTintingColor.red or 255,
-            waterTintingColor.green or 255,
-            waterTintingColor.blue or 255,
-            waterTintingColor.alpha or 255
-        ))
+        table.insert(w3i, packColor(map.waterTintingColor, 255))
         if w3iVersion >= 28 then
             table.insert(w3i, string.pack("<i", 1)) -- scripting language: Lua
         end
@@ -1128,18 +1152,18 @@ function warpack.buildMap(buildCommand)
         if w3iVersion >= 39 then
             local water = map.water or {}
             table.insert(w3i, string.pack(
-                "<iiiiiiiiii",
+                "<iiiiiii",
                 water.minOpacity or 0,
                 water.maxOpacity or 100,
                 water.reflectivity or 10,
                 water.emissivity or 0,
                 water.edgeSoftness or 50,
                 water.wavesVertexDisplacement or 20,
-                water.wavesNormalMapStrength or 100,
-                water.overrideColor or 0,
-                water.envMapReflectivity or 100,
-                water.unknown or -1
+                water.wavesNormalMapStrength or 100
             ))
+            table.insert(w3i, packColor(water.overrideColor, 0))
+            table.insert(w3i, string.pack("<i", water.envMapReflectivity or 100))
+            table.insert(w3i, packColor(map.alphaTileMinimapColor, 255))
         end
         table.insert(w3i, string.pack("<i", #players))
         table.insert(w3i, table.concat(players))
